@@ -1299,45 +1299,66 @@ class OpenAIClient(LLMClientBase):
 def fill_image_content_in_messages(openai_message_list: List[dict], pydantic_message_list: List[PydanticMessage]) -> List[dict]:
     """
     Converts image content to openai format.
-    """
 
-    if len(openai_message_list) != len(pydantic_message_list):
-        return openai_message_list
+    Uses queue-based matching: builds a queue of pydantic user messages that
+    contain ImageContent, then iterates through the openai message list and
+    pairs each user message with the next pydantic image message from the queue.
+    This is independent of list lengths and correctly handles filtered/expanded
+    messages (e.g. tool call/return expansions).
+    """
+    from collections import deque
+
+    from letta.schemas.letta_message_content import ImageContent
+
+    # Build a queue of pydantic user messages that have ImageContent
+    image_user_msgs = deque(
+        m
+        for m in pydantic_message_list
+        if m.role == "user"
+        and isinstance(m.content, list)
+        and any(c.type == MessageContentType.image for c in m.content)
+    )
 
     new_message_list = []
-    for idx in range(len(openai_message_list)):
-        openai_message, pydantic_message = openai_message_list[idx], pydantic_message_list[idx]
-        if pydantic_message.role != "user":
+    for openai_message in openai_message_list:
+        role = openai_message.get("role") if isinstance(openai_message, dict) else getattr(openai_message, "role", None)
+        if role != "user" or not image_user_msgs:
             new_message_list.append(openai_message)
             continue
 
-        if not isinstance(pydantic_message.content, list) or (
-            len(pydantic_message.content) == 1 and pydantic_message.content[0].type == MessageContentType.text
-        ):
+        # Check if this openai user message has an image placeholder
+        content = openai_message.get("content") if isinstance(openai_message, dict) else getattr(openai_message, "content", None)
+        content_str = content if isinstance(content, str) else ""
+        has_placeholder = "[Image omitted]" in content_str or "images omitted]" in content_str or "[Image Here]" in content_str
+
+        if not has_placeholder:
             new_message_list.append(openai_message)
             continue
+
+        # Pop the next pydantic image message and build multimodal content
+        pydantic_message = image_user_msgs.popleft()
 
         message_content = []
-        for content in pydantic_message.content:
-            if content.type == MessageContentType.text:
+        for part in pydantic_message.content:
+            if part.type == MessageContentType.text:
                 message_content.append(
                     {
                         "type": "text",
-                        "text": content.text,
+                        "text": part.text,
                     }
                 )
-            elif content.type == MessageContentType.image:
+            elif part.type == MessageContentType.image:
                 message_content.append(
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": f"data:{content.source.media_type};base64,{content.source.data}",
-                            "detail": content.source.detail or "auto",
+                            "url": f"data:{part.source.media_type};base64,{part.source.data}",
+                            "detail": part.source.detail or "auto",
                         },
                     }
                 )
             else:
-                raise ValueError(f"Unsupported content type {content.type}")
+                raise ValueError(f"Unsupported content type {part.type}")
 
         new_message_list.append({"role": "user", "content": message_content})
 

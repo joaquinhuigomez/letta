@@ -8,6 +8,7 @@ from letta.helpers.datetime_helpers import timestamp_to_datetime
 from letta.llm_api.helpers import add_inner_thoughts_to_functions, convert_to_structured_output
 from letta.llm_api.openai_client import (
     accepts_developer_role,
+    fill_image_content_in_messages,
     requires_auto_tool_choice,
     supports_parallel_tool_calling,
     supports_structured_output,
@@ -155,7 +156,7 @@ def build_openai_chat_completions_request(
                 tool_choice = function_call
         data = ChatCompletionRequest(
             model=model,
-            messages=openai_message_list,
+            messages=fill_image_content_in_messages(openai_message_list, messages),
             tools=[Tool(type="function", function=f) for f in functions] if functions else None,
             tool_choice=tool_choice,
             user=str(user_id),
@@ -166,7 +167,7 @@ def build_openai_chat_completions_request(
     else:
         data = ChatCompletionRequest(
             model=model,
-            messages=openai_message_list,
+            messages=fill_image_content_in_messages(openai_message_list, messages),
             functions=functions,
             function_call=function_call,
             user=str(user_id),

@@ -372,15 +372,10 @@ class Agent(BaseAgent):
                     )
                 else:
                     # Fallback to existing flow
-                    for message in message_sequence:
-                        if isinstance(message.content, list):
-
-                            def get_fallback_text_content(content):
-                                if isinstance(content, ImageContent):
-                                    return TextContent(text="[Image Here]")
-                                return content
-
-                            message.content = [get_fallback_text_content(content) for content in message.content]
+                    # Note: we no longer strip ImageContent here because
+                    # build_openai_chat_completions_request now calls
+                    # fill_image_content_in_messages which needs the original
+                    # ImageContent objects to reinject image data.
 
                     response = create(
                         llm_config=self.agent_state.llm_config,
