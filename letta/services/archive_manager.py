@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from letta.helpers.tpuf_client import should_use_tpuf
 from letta.log import get_logger
@@ -526,6 +526,36 @@ class ArchiveManager:
                 archive_id=archive_ids[0],
                 actor=actor,
             )
+
+            # Check if the agent's embedding config has changed since the archive was created
+            if agent_state.embedding_config != archive.embedding_config:
+                # Count existing passages — we can only safely update if the archive is empty
+                async with db_registry.async_session() as session:
+                    passage_count = await session.scalar(
+                        select(func.count(ArchivalPassage.id)).where(ArchivalPassage.archive_id == archive.id)
+                    )
+
+                if passage_count == 0:
+                    logger.info(
+                        f"Agent {agent_state.id} embedding config changed and archive {archive.id} is empty — "
+                        f"updating archive embedding config to match agent"
+                    )
+                    async with db_registry.async_session() as session:
+                        archive_orm = await ArchiveModel.read_async(
+                            db_session=session,
+                            identifier=archive.id,
+                            actor=actor,
+                        )
+                        archive_orm.embedding_config = agent_state.embedding_config
+                        await archive_orm.update_async(session, actor=actor)
+                        archive = archive_orm.to_pydantic()
+                else:
+                    logger.warning(
+                        f"Agent {agent_state.id} embedding config differs from archive {archive.id}, "
+                        f"but archive has {passage_count} passages — cannot safely update embedding config. "
+                        f"Existing passages were embedded with a different model."
+                    )
+
             return archive
 
         # Create a default archive for this agent (embedding_config is optional)

@@ -1219,3 +1219,107 @@ async def test_archive_manager_create_multiple_passages_in_archive(server: SyncS
     for passage in passages:
         await server.passage_manager.delete_agent_passage_by_id_async(passage.id, actor=default_user)
     await server.archive_manager.delete_archive_async(archive.id, actor=default_user)
+
+
+@pytest.mark.asyncio
+async def test_archive_embedding_config_syncs_when_empty(server: SyncServer, default_user):
+    """Test that an empty archive's embedding config is updated to match
+    the agent's current embedding config when they differ (fixes #3210)."""
+    # Create an agent with the default openai embedding config
+    agent = await server.agent_manager.create_agent_async(
+        agent_create=CreateAgent(
+            name="test_agent_embedding_sync",
+            agent_type="memgpt_v2_agent",
+            memory_blocks=[],
+            llm_config=LLMConfig.default_config("gpt-4o-mini"),
+            embedding_config=EmbeddingConfig.default_config(provider="openai"),
+            include_base_tools=False,
+        ),
+        actor=default_user,
+    )
+
+    # Create the default archive — it will inherit the openai embedding config
+    archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=agent, actor=default_user
+    )
+    assert archive.embedding_config == EmbeddingConfig.default_config(provider="openai")
+
+    # Simulate the agent's embedding config being changed (e.g. user switches
+    # to a different provider in the ADE Advanced Settings)
+    new_embedding_config = EmbeddingConfig(
+        embedding_endpoint_type="google_ai",
+        embedding_model="gemini-embedding-001",
+        embedding_dim=768,
+        embedding_chunk_size=300,
+    )
+    agent_with_new_config = agent.model_copy(update={"embedding_config": new_embedding_config})
+
+    # Call get_or_create again — archive is empty so its config should be updated
+    updated_archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=agent_with_new_config, actor=default_user
+    )
+
+    assert updated_archive.id == archive.id  # same archive, not a new one
+    assert updated_archive.embedding_config == new_embedding_config
+
+    # Cleanup
+    await server.agent_manager.delete_agent_async(agent.id, actor=default_user)
+    await server.archive_manager.delete_archive_async(archive.id, actor=default_user)
+
+
+@pytest.mark.asyncio
+async def test_archive_embedding_config_not_synced_when_passages_exist(server: SyncServer, default_user):
+    """Test that an archive with existing passages does NOT have its
+    embedding config changed when the agent's config differs (fixes #3210)."""
+    # Create an agent with the default openai embedding config
+    agent = await server.agent_manager.create_agent_async(
+        agent_create=CreateAgent(
+            name="test_agent_embedding_no_sync",
+            agent_type="memgpt_v2_agent",
+            memory_blocks=[],
+            llm_config=LLMConfig.default_config("gpt-4o-mini"),
+            embedding_config=EmbeddingConfig.default_config(provider="openai"),
+            include_base_tools=False,
+        ),
+        actor=default_user,
+    )
+
+    # Create the default archive
+    archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=agent, actor=default_user
+    )
+    original_config = archive.embedding_config
+
+    # Insert a passage so the archive is non-empty
+    passage = await server.passage_manager.create_agent_passage_async(
+        PydanticPassage(
+            text="Existing passage with old embeddings",
+            archive_id=archive.id,
+            organization_id=default_user.organization_id,
+            embedding=[0.1],
+            embedding_config=original_config,
+        ),
+        actor=default_user,
+    )
+
+    # Simulate the agent's embedding config being changed
+    new_embedding_config = EmbeddingConfig(
+        embedding_endpoint_type="google_ai",
+        embedding_model="gemini-embedding-001",
+        embedding_dim=768,
+        embedding_chunk_size=300,
+    )
+    agent_with_new_config = agent.model_copy(update={"embedding_config": new_embedding_config})
+
+    # Call get_or_create again — archive has passages so config must NOT change
+    returned_archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=agent_with_new_config, actor=default_user
+    )
+
+    assert returned_archive.id == archive.id
+    assert returned_archive.embedding_config == original_config  # unchanged
+
+    # Cleanup
+    await server.passage_manager.delete_passage_by_id_async(passage.id, actor=default_user)
+    await server.agent_manager.delete_agent_async(agent.id, actor=default_user)
+    await server.archive_manager.delete_archive_async(archive.id, actor=default_user)
