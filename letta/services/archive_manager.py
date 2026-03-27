@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from letta.helpers.tpuf_client import should_use_tpuf
 from letta.log import get_logger
@@ -526,6 +526,29 @@ class ArchiveManager:
                 archive_id=archive_ids[0],
                 actor=actor,
             )
+
+            # Sync embedding config if the archive has no passages yet (safe to update
+            # since there are no existing embeddings to conflict with). This handles the
+            # case where a user changes the agent's embedding model after agent creation
+            # but before inserting any archival memory.
+            if agent_state.embedding_config and archive.embedding_config != agent_state.embedding_config:
+                async with db_registry.async_session() as session:
+                    passage_count = await session.scalar(
+                        select(func.count(ArchivalPassage.id)).where(ArchivalPassage.archive_id == archive.id)
+                    )
+                    if passage_count == 0:
+                        archive_orm = await ArchiveModel.read_async(
+                            db_session=session,
+                            identifier=archive.id,
+                            actor=actor,
+                        )
+                        archive_orm.embedding_config = agent_state.embedding_config
+                        await archive_orm.update_async(session, actor=actor)
+                        archive = archive_orm.to_pydantic()
+                        logger.info(
+                            f"Synced embedding config for archive {archive.id} to match agent {agent_state.id}"
+                        )
+
             return archive
 
         # Create a default archive for this agent (embedding_config is optional)
