@@ -168,8 +168,20 @@ class AnthropicStreamingInterface:
                 return True
             else:
                 parsed = self.json_parser.parse(combined_args)
-                # TODO: This will break on tools with 0 input
-                return len(parsed.keys()) > 1 and INNER_THOUGHTS_KWARG in parsed.keys()
+                if INNER_THOUGHTS_KWARG not in parsed.keys():
+                    return False
+                # Inner thoughts are complete once another kwarg has started
+                # streaming (its key implies the inner_thoughts value is closed)
+                # or the arguments already form a complete JSON object. The latter
+                # covers zero-argument tools, where inner_thoughts is the only
+                # kwarg and no following key ever arrives.
+                if len(parsed.keys()) > 1:
+                    return True
+                try:
+                    json.loads(combined_args)
+                except ValueError:
+                    return False
+                return True
         except Exception as e:
             logger.error("Error checking inner thoughts: %s", e)
             raise
